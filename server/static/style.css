@@ -227,6 +227,42 @@ tr.offline td { color: var(--body-color-muted); }
     .tx-chip { animation: none; }
 }
 
+/* Signal -- the receiver's S-meter off TCI (rx_smeter:), via the
+   agent's once-a-second smeter feed. "S7", a thin bar on a real meter's
+   scale (S0-S9 the first 60%, S9+ the rest, where it turns
+   brighter), and the dBm in the muted colour. */
+.smeter {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    white-space: nowrap;
+}
+.smeter-s {
+    min-width: 3.4em;
+    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    font-weight: 600;
+}
+.smeter-bar {
+    display: inline-block;
+    width: 4.5rem;
+    height: 0.4rem;
+    border: 1px solid var(--accent-dim);
+    border-radius: 1px;
+    background: var(--highlight-bg);
+    overflow: hidden;
+}
+.smeter-fill {
+    display: block;
+    height: 100%;
+    background: var(--body-color-muted);
+}
+.smeter-fill.over { background: var(--accent-hover); }
+.smeter-dbm {
+    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    font-size: 0.75rem;
+    color: var(--body-color-muted);
+}
+
 /* "Last station worked" -- one line under a station's radios, fed
    by an ADIF record per QSO from the logger (QRZero). Sits below
    the table, quieter than the radio rows: it's context, not the

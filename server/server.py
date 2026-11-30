@@ -74,6 +74,10 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 #                                # and DXLog always send false, because
 #                                # <RadioInfo> says where a radio is tuned,
 #                                # not whether it's keyed
+#           "smeter_dbm": Optional[int],  # signal level in dBm, from
+#                                # POST /api/smeter (TCI agents with
+#                                # "smeter" on); "_smeter_at" is when it
+#                                # landed. Absent until one arrives.
 #           "source": str,       # "tci" | "n1mm" | etc, informational
 #       }
 #   }
@@ -93,6 +97,19 @@ def _clip(value: Any, limit: int) -> Optional[str]:
         return None
     value = value.strip()
     return value[:limit] or None
+
+
+def _smeter(value: Any) -> Optional[int]:
+    """A plausible S-meter reading in whole dBm, or None.
+
+    bool is excluded explicitly (it's an int in Python), and anything
+    outside -200..+50 dBm is a bug or garbage, not a signal.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not -200 <= value <= 50:
+        return None
+    return int(round(value))
 
 
 def _check_auth(authorization: Optional[str]):
@@ -154,7 +171,41 @@ async def report(request: Request, authorization: Optional[str] = Header(None)):
                 "tx": bool(r.get("tx", False)),
                 "source": r.get("source", "unknown"),
                 "_last_report_at": now,
+                # The meter has its own feed (/api/smeter); a status
+                # report doesn't carry one, so keep the last reading.
+                "smeter_dbm": (radios.get(rid) or {}).get("smeter_dbm"),
+                "_smeter_at": (radios.get(rid) or {}).get("_smeter_at", 0.0),
             }
+
+    return {"ok": True}
+
+
+# A meter reading older than this isn't shown: the agent posts one every
+# second or so (at most every 5 s -- it switches the feed off beyond that),
+# so this many seconds of silence means the feed has stopped.
+SMETER_STALE_SECONDS = 5.0
+
+
+@app.post("/api/smeter")
+async def smeter(request: Request, authorization: Optional[str] = Header(None)):
+    """The agent's fast S-meter feed: {station_id, radios: [{id, smeter_dbm}]}.
+
+    Only updates radios the status report already created -- a meter
+    reading on its own doesn't make a radio appear on the page.
+    """
+    _check_auth(authorization)
+    payload = await request.json()
+    now = time.time()
+    with _lock:
+        station = _state.get(payload.get("station_id"))
+        if not station:
+            return {"ok": True}
+        for r in payload.get("radios", []):
+            radio = station["radios"].get(r.get("id")) if isinstance(r, dict) else None
+            if radio is None:
+                continue
+            radio["smeter_dbm"] = _smeter(r.get("smeter_dbm"))
+            radio["_smeter_at"] = now
 
     return {"ok": True}
 
@@ -186,6 +237,11 @@ def _build_stations_snapshot() -> List[Dict[str, Any]]:
                 # it. Left latched, a station whose agent died while a
                 # radio was keyed would show [TX] indefinitely.
                 "tx": bool(r.get("tx", False)) if is_online else False,
+                # Same: a signal level is a claim about this instant, and
+                # a stopped feed (agent restarted with it off) goes blank.
+                "smeter_dbm": r.get("smeter_dbm")
+                if is_online and (now - r.get("_smeter_at", 0.0)) <= SMETER_STALE_SECONDS
+                else None,
                 "source": r["source"],
                 "status": "online" if is_online else "offline",
             })

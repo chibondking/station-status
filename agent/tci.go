@@ -19,6 +19,18 @@ package main
 //                                                    that it IS transmitting,
 //                                                    not what keyed it.
 //
+//   rx_smeter:<receiver>,<dbm>;                  -- signal level in dBm, an
+//                                                    integer. Confirmed in the
+//                                                    capture below and in
+//                                                    AetherSDR's TciServer.cpp
+//                                                    (broadcastStatus()): sent
+//                                                    to every client, ~every
+//                                                    200 ms per slice, with no
+//                                                    opt-in. The spec's 3-arg
+//                                                    form (receiver,vfo,dbm) is
+//                                                    accepted too: the level is
+//                                                    always the last field.
+//
 //   Also present in real traffic but intentionally ignored (not needed for
 //   this use case, and safe to ignore -- unknown commands are no-ops):
 //     dds:<receiver>,<frequency_hz>;      -- hardware/LO tuning point; can
@@ -29,7 +41,7 @@ package main
 //                                            that vfo: and dds: diverge, and
 //                                            vfo: is the one that tracks the
 //                                            actual operating frequency.
-//     rx_smeter:, rx_filter_band:, active_slice:, sql_enable:, etc.
+//     rx_filter_band:, active_slice:, sql_enable:, etc.
 //
 //   Real capture also showed a stray leading comma joining two messages
 //   (e.g. "rx_smeter:0,-91;,modulation:0,cw;") -- parseTCIMessage strips
@@ -51,6 +63,7 @@ package main
 
 import (
 	"log"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -68,9 +81,20 @@ type ReceiverState struct {
 	// "not transmitting" both mean the same thing to a reader of the page,
 	// and conflating them is what keeps a [TX] chip from appearing on a
 	// radio we simply haven't heard a trx: for yet.
-	Tx         bool
+	Tx bool
+	// SmeterDbm is the newest rx_smeter: reading and SmeterAt when it
+	// arrived. A reading is only reported while fresh (smeterFreshFor):
+	// AetherSDR stops sending them for a slice that's closed, and the last
+	// one must not sit on the page as if it were live.
+	SmeterDbm  *int
+	SmeterAt   time.Time
 	LastUpdate time.Time
 }
+
+// smeterFreshFor is how old an rx_smeter: reading may be and still be
+// reported. AetherSDR sends one every ~200 ms, so 3 s is many missed
+// readings, not jitter.
+const smeterFreshFor = 3 * time.Second
 
 // parseTCIMessage splits one WebSocket text frame into (command, args) pairs.
 // A single frame can contain multiple ';'-terminated commands. Pure function,
@@ -129,6 +153,19 @@ func (s *TCISource) GetReceiver(index int) (freqHz *int64, mode *string, tx bool
 		return nil, nil, false
 	}
 	return rx.FreqHz, rx.Mode, rx.Tx
+}
+
+// GetSmeter returns the receiver's latest signal level in dBm, or nil when
+// there's no reading newer than smeterFreshFor as of now.
+func (s *TCISource) GetSmeter(index int, now time.Time) *int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rx, ok := s.receivers[index]
+	if !ok || rx.SmeterDbm == nil || now.Sub(rx.SmeterAt) > smeterFreshFor {
+		return nil
+	}
+	v := *rx.SmeterDbm
+	return &v
 }
 
 func (s *TCISource) getOrCreateReceiver(index int) *ReceiverState {
@@ -191,6 +228,22 @@ func (s *TCISource) apply(cmd string, args []string) {
 		rx := s.getOrCreateReceiver(receiver)
 		rx.Tx = txOn
 		rx.LastUpdate = time.Now()
+	case "rx_smeter":
+		if len(args) < 2 {
+			return
+		}
+		receiver, err1 := strconv.Atoi(strings.TrimSpace(args[0]))
+		// The last field, so both AetherSDR's receiver,dbm and the spec's
+		// receiver,vfo,dbm work. ParseFloat because some servers send a
+		// decimal; it's rounded to a whole dB, which is all the page shows.
+		dbm, err2 := strconv.ParseFloat(strings.TrimSpace(args[len(args)-1]), 64)
+		if err1 != nil || err2 != nil || dbm < -200 || dbm > 50 {
+			return
+		}
+		v := int(math.Round(dbm))
+		rx := s.getOrCreateReceiver(receiver)
+		rx.SmeterDbm = &v
+		rx.SmeterAt = time.Now()
 	}
 }
 
@@ -258,9 +311,11 @@ func (s *TCISource) setConnected(v bool) {
 	// in [TX] forever. Frequency and mode are left as they are: a stale
 	// frequency is still the last place that radio was, and the server
 	// blanks it anyway once the radio reads offline.
+	// The S-meter too: a reading is a claim about right now.
 	if !v {
 		for _, rx := range s.receivers {
 			rx.Tx = false
+			rx.SmeterDbm = nil
 		}
 	}
 	s.mu.Unlock()

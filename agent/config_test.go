@@ -131,3 +131,27 @@ func TestParseFlagsSourceFlag(t *testing.T) {
 		t.Fatalf("configPath: got %q, want config.json", configPath)
 	}
 }
+
+func TestResolveSmeter(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		in       Config
+		on       bool
+		interval float64
+		says     bool
+	}{
+		{"off by default", Config{Source: "tci"}, false, 0, false},
+		{"defaults to 1s", Config{Source: "tci", Smeter: true}, true, 1, false},
+		{"keeps a setting under 2s", Config{Source: "tci", Smeter: true, SmeterIntervalSeconds: 1.5}, true, 1.5, false},
+		{"5s is still allowed", Config{Source: "tci", Smeter: true, SmeterIntervalSeconds: 5}, true, 5, false},
+		{"over 5s switches it off", Config{Source: "tci", Smeter: true, SmeterIntervalSeconds: 6}, false, 6, true},
+		{"floors at 0.5s", Config{Source: "tci", Smeter: true, SmeterIntervalSeconds: 0.1}, true, 0.5, false},
+		{"no meter on a logger source", Config{Source: "n1mm", Smeter: true}, false, 0, true},
+	} {
+		cfg := tc.in
+		msg := resolveSmeter(&cfg)
+		if cfg.Smeter != tc.on || (tc.on && cfg.SmeterIntervalSeconds != tc.interval) || (msg != "") != tc.says {
+			t.Errorf("%s: got on=%v interval=%g msg=%q", tc.name, cfg.Smeter, cfg.SmeterIntervalSeconds, msg)
+		}
+	}
+}

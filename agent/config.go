@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"os"
 )
 
@@ -31,7 +32,7 @@ type Config struct {
 	// broadcast mode -- see n1mm.go for why that reuses the same parser).
 	// Can also be set via the --source CLI flag, which overrides whatever
 	// is in the file.
-	Source                string        `json:"source"`
+	Source string `json:"source"`
 	// ContestMode is a whole-agent-process privacy setting (like Source,
 	// not per-radio). When true, the agent computes a band name from the
 	// real operating frequency and sends only that to the server -- the
@@ -65,6 +66,16 @@ type Config struct {
 	// of N1MM's 12060-12062 and DXLog's 13063). Setting it also switches
 	// the feature on, so `last_worked` can be left out.
 	AdifPort int `json:"adif_port"`
+
+	// Smeter turns on the S-meter feed (TCI only): each radio's signal
+	// level (rx_smeter:) posted to /api/smeter every
+	// SmeterIntervalSeconds, separate from the status report so the page
+	// can show it within a couple of seconds. Off by default.
+	Smeter bool `json:"smeter"`
+	// SmeterIntervalSeconds: default 1, at least 0.5. Over
+	// smeterMaxIntervalSeconds the feature is switched off -- a meter that
+	// slow is no use to anyone (CJ, 2026-11-29).
+	SmeterIntervalSeconds float64 `json:"smeter_interval_seconds"`
 
 	// Used when OpCall and mycall are both empty (shouldn't normally
 	// happen -- N1MM/DXLog default OpCall to the station callsign itself
@@ -118,7 +129,41 @@ func loadConfig(path string, sourceFlag string) (*Config, error) {
 	if err := resolveLastWorked(&cfg); err != nil {
 		return nil, err
 	}
+	if msg := resolveSmeter(&cfg); msg != "" {
+		log.Print(msg)
+	}
 	return &cfg, nil
+}
+
+const (
+	smeterDefaultIntervalSeconds = 1.0
+	smeterMinIntervalSeconds     = 0.5
+	smeterMaxIntervalSeconds     = 5.0
+)
+
+// resolveSmeter settles the S-meter feed's settings. It never fails the
+// config: a meter is an extra, so a setting that can't work switches the
+// feature off and says why (the returned message, logged at startup)
+// rather than stopping the radios from reporting.
+func resolveSmeter(cfg *Config) string {
+	if !cfg.Smeter {
+		return ""
+	}
+	if cfg.Source != "tci" {
+		cfg.Smeter = false
+		return fmt.Sprintf("smeter: off -- only the tci source has a signal meter (source is %s)", cfg.Source)
+	}
+	if cfg.SmeterIntervalSeconds <= 0 {
+		cfg.SmeterIntervalSeconds = smeterDefaultIntervalSeconds
+	}
+	if cfg.SmeterIntervalSeconds > smeterMaxIntervalSeconds {
+		cfg.Smeter = false
+		return fmt.Sprintf("smeter: off -- smeter_interval_seconds %g is over %gs, too slow to be useful", cfg.SmeterIntervalSeconds, smeterMaxIntervalSeconds)
+	}
+	if cfg.SmeterIntervalSeconds < smeterMinIntervalSeconds {
+		cfg.SmeterIntervalSeconds = smeterMinIntervalSeconds
+	}
+	return ""
 }
 
 // resolveLastWorked settles the last-worked add-on's port and refuses a
