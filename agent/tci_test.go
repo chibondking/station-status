@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestParseAndApply(t *testing.T) {
 	frame := "vfo:0,0,14080500;modulation:0,USB;vfo:1,0,7074000;modulation:1,USB;"
@@ -181,5 +184,79 @@ func TestDisconnectClearsTransmitState(t *testing.T) {
 	// that radio was, and the server blanks it once the radio reads offline.
 	if freq == nil || *freq != 14074000 {
 		t.Fatalf("frequency must survive a disconnect, got %v", freq)
+	}
+}
+
+// --- S-meter (rx_smeter:) ---------------------------------------------------
+
+func applyLines(src *TCISource, lines ...string) {
+	for _, line := range lines {
+		for _, p := range parseTCIMessage(line) {
+			src.apply(p[0].(string), p[1].([]string))
+		}
+	}
+}
+
+func TestSmeterRealCaptureForm(t *testing.T) {
+	src := NewTCISource("127.0.0.1", 40001)
+	// AetherSDR's receiver,dbm -- including the comma-joined artifact
+	applyLines(src, "rx_smeter:0,-92;", "rx_smeter:0,-91;,modulation:0,cw;", "rx_smeter:1,-120;")
+	now := time.Now()
+	if v := src.GetSmeter(0, now); v == nil || *v != -91 {
+		t.Fatalf("receiver 0 smeter: got %v, want -91", v)
+	}
+	if v := src.GetSmeter(1, now); v == nil || *v != -120 {
+		t.Fatalf("receiver 1 smeter: got %v, want -120", v)
+	}
+	if v := src.GetSmeter(2, now); v != nil {
+		t.Fatalf("receiver 2 never sent a reading, got %v", *v)
+	}
+}
+
+func TestSmeterSpecFormAndDecimals(t *testing.T) {
+	src := NewTCISource("127.0.0.1", 40001)
+	applyLines(src, "rx_smeter:0,0,-73.6;") // receiver,vfo,dbm
+	if v := src.GetSmeter(0, time.Now()); v == nil || *v != -74 {
+		t.Fatalf("got %v, want -74 (last field, rounded)", v)
+	}
+}
+
+func TestSmeterIgnoresGarbageAndKeepsLastGood(t *testing.T) {
+	src := NewTCISource("127.0.0.1", 40001)
+	applyLines(src, "rx_smeter:0,-80;", "rx_smeter:0,loud;", "rx_smeter:0,-999;", "rx_smeter:0;", "rx_smeter:x,-50;")
+	if v := src.GetSmeter(0, time.Now()); v == nil || *v != -80 {
+		t.Fatalf("got %v, want the last good reading -80", v)
+	}
+}
+
+func TestSmeterGoesStaleAndClearsOnDisconnect(t *testing.T) {
+	src := NewTCISource("127.0.0.1", 40001)
+	applyLines(src, "rx_smeter:0,-80;")
+	if v := src.GetSmeter(0, time.Now().Add(smeterFreshFor+time.Second)); v != nil {
+		t.Fatalf("a reading older than smeterFreshFor must not be reported, got %d", *v)
+	}
+	src.setConnected(true)
+	src.setConnected(false)
+	if v := src.GetSmeter(0, time.Now()); v != nil {
+		t.Fatalf("a dropped connection must clear the reading, got %d", *v)
+	}
+}
+
+func TestSmeterSnapshotPerRadio(t *testing.T) {
+	cfg := &Config{StationID: "s1", Radios: []RadioConfig{
+		{ID: "a", TCIHost: "127.0.0.1", TCIPort: 40001, TCIReceiver: 0},
+		{ID: "b", TCIHost: "127.0.0.1", TCIPort: 40001, TCIReceiver: 1},
+	}}
+	src := NewTCISource("127.0.0.1", 40001)
+	applyLines(src, "rx_smeter:0,-85;")
+	p := tciSmeterSnapshot(cfg, map[string]*TCISource{tciSourceKey("127.0.0.1", 40001): src}, time.Now())
+	if p.StationID != "s1" || len(p.Radios) != 2 {
+		t.Fatalf("unexpected payload %+v", p)
+	}
+	if p.Radios[0].ID != "a" || p.Radios[0].SmeterDbm == nil || *p.Radios[0].SmeterDbm != -85 {
+		t.Fatalf("radio a: got %+v", p.Radios[0])
+	}
+	if p.Radios[1].SmeterDbm != nil {
+		t.Fatalf("radio b has no reading, got %d", *p.Radios[1].SmeterDbm)
 	}
 }

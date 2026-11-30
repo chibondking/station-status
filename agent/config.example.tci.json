@@ -6,6 +6,8 @@
   "server_url": "http://your-vps-ip-or-domain:8000",
   "api_token": "changeme",
   "report_interval_seconds": 5,
+  "smeter": false,
+  "smeter_interval_seconds": 1,
   "radios": [
     {
       "id": "panadapter0",

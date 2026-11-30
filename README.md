@@ -23,6 +23,7 @@ A near-real-time station status page (K1TTT-style) built from:
   single 589-line `index.html` on 2026-10-15): `index.html` is the
   markup, `style.css` the look (dark amber + IBM Plex Sans/Mono, matching
   wt2p.us), and `app.js` the behaviour — it polls `/api/status` every 3s
+  (every 1s while a signal meter is showing — see *S-meter*)
   and renders a table per station, plus (optionally) each station's last
   logged QSO — see *Last station worked*. **Every word the page shows a
   visitor is declared at the top of `app.js`**, so changing one is a
@@ -180,7 +181,7 @@ data, artifact included.
 Also present in real traffic, intentionally ignored: `dds:` (hardware/LO
 tuning point — confirmed via the capture that it can sit fixed while
 `vfo:` moves within the passband; `vfo:` is the one that tracks the
-actual operating frequency), plus `rx_smeter:`, `rx_filter_band:`,
+actual operating frequency), plus `rx_filter_band:`,
 `active_slice:`, `sql_enable:`, and others.
 
 **Confirmed:** receiver index maps directly to panadapter/RX number —
@@ -201,6 +202,41 @@ common defaults.
 
 Re-verify or capture more with `websocat ws://localhost:<your-tci-port>`
 (single binary, no install) if anything changes.
+
+`rx_smeter:<receiver>,<dBm>;` is read when the S-meter feed is on (below).
+AetherSDR sends it to every TCI client about every 200 ms per slice, with
+no opt-in (`TciServer::broadcastStatus()`); the spec's 3-field form
+`rx_smeter:<receiver>,<vfo>,<dBm>;` is accepted too.
+
+## S-meter — the Signal column (added 2026-11-29)
+
+TCI agents can feed each radio's signal level to the page, which shows it
+in a **Signal** column as S-units, a small bar and the dBm (`S7  ▮▮▮▯
+-91 dBm`). S9 is −73 dBm below 30 MHz and −93 dBm from 30 MHz up (by
+frequency, or by band name in contest mode), 6 dB per S-unit, `S9+N`
+above. The cell is a dash while the radio is keyed, for logger-sourced
+radios (they have no meter), and when no reading is fresh.
+
+Off by default. In the agent's config.json:
+
+```json
+"smeter": true,
+"smeter_interval_seconds": 1
+```
+
+- The agent posts the levels to `POST /api/smeter` every
+  `smeter_interval_seconds` (default **1**, floor 0.5), on its own ticker,
+  separate from the status report — so the 5 s heartbeat is unchanged.
+- **Over 5 seconds, the feature switches itself off** and the agent logs
+  why at startup: a meter that slow is no use. Keep it under 2 s.
+- `"smeter": true` with the n1mm/dxlog source is also switched off with
+  a log line, not an error — the radios keep reporting either way.
+- The page polls every second while any meter is showing (every 3 s
+  otherwise), so a reading is on screen within about 2 s of the radio.
+- The server drops a reading older than 5 s, a reading outside
+  −200…+50 dBm, and a reading for a radio no status report has created.
+- Not masked by contest mode: a signal level says nothing about where
+  you're tuned.
 
 ## Is it transmitting? — the `[TX]` chip (added 2026-10-11)
 

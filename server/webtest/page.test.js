@@ -104,7 +104,8 @@ test('an available radio shows dashes, not its last known reading', async () => 
 
 test('an in-use radio shows frequency, mode and operator', async () => {
   const doc = await boot(station([radio({ operator: 'K9CT' })]));
-  assert.deepEqual(cells(doc.querySelector('tbody tr')).slice(1, 4), ['14.0740 MHz', 'FT8', 'K9CT']);
+  const row = cells(doc.querySelector('tbody tr'));
+  assert.deepEqual([row[1], row[2], row[4]], ['14.0740 MHz', 'FT8', 'K9CT']);
 });
 
 test('contest mode shows the band behind a padlock and never the frequency', async () => {
@@ -125,6 +126,31 @@ test('the TX chip means a TCI radio keyed right now, and nothing else', async ()
   for (const over of [{ tx: false }, { tx: true, source: 'n1mm' }, { tx: true, status: 'offline' }]) {
     const doc = await boot(station([radio(over)]));
     assert.equal(doc.querySelector('.tx-chip'), null, `TX shown for ${JSON.stringify(over)}`);
+  }
+});
+
+test('Signal shows S-units, a bar and the dBm for a TCI radio', async () => {
+  const signal = async (over) => {
+    const doc = await boot(station([radio(over)]));
+    return doc.querySelector('td[data-label="Signal"]');
+  };
+  let td = await signal({ smeter_dbm: -91 });
+  assert.equal(td.querySelector('.smeter-s').textContent, 'S6'); // HF: S9 = -73, 6 dB/S
+  assert.equal(td.querySelector('.smeter-dbm').textContent, '-91 dBm');
+  assert.ok(td.querySelector('.smeter-fill'), 'no bar');
+  assert.equal((await signal({ smeter_dbm: -61 })).querySelector('.smeter-s').textContent, 'S9+12');
+  assert.equal((await signal({ smeter_dbm: -140 })).querySelector('.smeter-s').textContent, 'S0');
+  // From 30 MHz up S9 is -93 dBm -- by frequency, or by band in contest mode
+  assert.equal((await signal({ smeter_dbm: -93, freq_hz: 50125000 })).querySelector('.smeter-s').textContent, 'S9');
+  assert.equal((await signal({ smeter_dbm: -93, freq_hz: null, band: '6M' })).querySelector('.smeter-s').textContent, 'S9');
+});
+
+test('Signal is a dash with no reading, keyed, offline or from a logger', async () => {
+  for (const over of [{}, { smeter_dbm: null }, { smeter_dbm: -91, tx: true },
+    { smeter_dbm: -91, status: 'offline' }, { smeter_dbm: -91, source: 'n1mm' }]) {
+    const doc = await boot(station([radio(over)]));
+    const td = doc.querySelector('td[data-label="Signal"]');
+    assert.equal(td.textContent, '—', `meter shown for ${JSON.stringify(over)}`);
   }
 });
 

@@ -51,13 +51,18 @@ const TEXT = {
   txTitle: 'Transmitting right now (live from the radio over TCI)',
   maskTitle: 'Contest mode — the shack agent is publishing only the band; ' +
              'the exact frequency never leaves the LAN.',
-  columns: ['Radio', 'Freq', 'Mode', 'Operator', 'Status'],
+  smeterTitle: 'Signal on this receiver, live from the radio over TCI',
+  columns: ['Radio', 'Freq', 'Mode', 'Signal', 'Operator', 'Status'],
 };
 
 // How often to re-poll /api/status. The server recomputes online/offline
 // on every request, so this is also how quickly a radio going quiet
-// shows up.
+// shows up. While any radio is showing a signal meter (the agent's
+// "smeter" feed is on) it polls every second instead, so a reading is on
+// screen within about two seconds of the radio.
 const POLL_MS = 3000;
+const POLL_METER_MS = 1000;
+let meterShowing = false;
 
 // ---------------------------------------------------------------------
 // Small helpers
@@ -140,6 +145,47 @@ function txChip(radio) {
   return chip;
 }
 
+// dBm -> S-units, the IARU convention: S9 is -73 dBm on HF and -93 dBm
+// from 30 MHz up, 6 dB per S-unit below S9, "S9+N" (dB) above it. VHF is
+// judged from the frequency, or from the band name in contest mode.
+const VHF_BANDS = new Set(['6M', '2M', '1.25M', '70CM', '33CM', '23CM']);
+
+function isVhf(radio) {
+  if (radio.freq_hz != null) return radio.freq_hz >= 30e6;
+  return VHF_BANDS.has(String(radio.band || '').toUpperCase());
+}
+
+function sUnits(dbm, vhf) {
+  const s9 = vhf ? -93 : -73;
+  if (dbm > s9) return 'S9+' + Math.round(dbm - s9);
+  return 'S' + Math.max(0, Math.min(9, Math.round(9 + (dbm - s9) / 6)));
+}
+
+// The Signal cell: "S7", a small bar, and the dBm. TCI only, and blank
+// while the radio is keyed -- a receive meter during transmit is noise.
+// The bar runs S0..S9 over the first 60% and S9..S9+60 over the rest,
+// the shape of a real S-meter's scale.
+function smeterCell(radio) {
+  const dbm = radio.smeter_dbm;
+  if (radio.source !== 'tci' || radio.tx || typeof dbm !== 'number') return null;
+  const vhf = isVhf(radio);
+  const s9 = vhf ? -93 : -73;
+  const s0 = s9 - 54;
+  const frac = dbm <= s9
+    ? Math.max(0, (dbm - s0) / 54) * 0.6
+    : 0.6 + Math.min(1, (dbm - s9) / 60) * 0.4;
+  const wrap = el('span', 'smeter');
+  wrap.title = TEXT.smeterTitle;
+  wrap.appendChild(el('span', 'smeter-s', sUnits(dbm, vhf)));
+  const bar = el('span', 'smeter-bar');
+  const fill = el('span', 'smeter-fill' + (dbm > s9 ? ' over' : ''));
+  fill.style.width = Math.round(frac * 100) + '%';
+  bar.appendChild(fill);
+  wrap.appendChild(bar);
+  wrap.appendChild(el('span', 'smeter-dbm', dbm + ' dBm'));
+  return wrap;
+}
+
 function sourceTag(source) {
   const label = SOURCE_TAG[source];
   return label ? el('span', 'source-tag', label) : null;
@@ -155,8 +201,8 @@ function statusCell(radio) {
   return td;
 }
 
-// Freq, Mode and Operator only mean anything while a radio is in use;
-// an available one shows a dash in all three rather than its last known
+// Freq, Mode, Signal and Operator only mean anything while a radio is in use;
+// an available one shows a dash in all four rather than its last known
 // reading, which would look current and isn't.
 function radioRow(radio) {
   const inUse = radio.status === 'online';
@@ -173,11 +219,19 @@ function radioRow(radio) {
   freqTd.appendChild(inUse ? freqCell(radio) : document.createTextNode(TEXT.blank));
   tr.appendChild(freqTd);
 
-  for (const [column, value] of [['Mode', radio.mode], ['Operator', radio.operator]]) {
-    const td = el('td', null, (inUse && value) ? value : TEXT.blank);
-    td.setAttribute('data-label', column);
-    tr.appendChild(td);
-  }
+  const modeTd = el('td', null, (inUse && radio.mode) ? radio.mode : TEXT.blank);
+  modeTd.setAttribute('data-label', 'Mode');
+  tr.appendChild(modeTd);
+
+  const signalTd = el('td');
+  signalTd.setAttribute('data-label', 'Signal');
+  const meter = inUse ? smeterCell(radio) : null;
+  signalTd.appendChild(meter || document.createTextNode(TEXT.blank));
+  tr.appendChild(signalTd);
+
+  const opTd = el('td', null, (inUse && radio.operator) ? radio.operator : TEXT.blank);
+  opTd.setAttribute('data-label', 'Operator');
+  tr.appendChild(opTd);
 
   tr.appendChild(statusCell(radio));
   return tr;
@@ -235,10 +289,12 @@ function render(data) {
   }
 
   let anyMasked = false;
+  meterShowing = false;
   for (const station of stations) {
     content.appendChild(el('div', 'station-name', station.station_name));
     for (const radio of station.radios) {
       if (radio.status === 'online' && radio.band) anyMasked = true;
+      if (radio.status === 'online' && typeof radio.smeter_dbm === 'number') meterShowing = true;
     }
     content.appendChild(stationTable(station));
     if (station.last_worked && station.last_worked.call) {
@@ -269,8 +325,13 @@ async function poll() {
   }
 }
 
-poll();
-setInterval(poll, POLL_MS);
+// A setTimeout chain rather than setInterval, so the rate can follow
+// whether a meter is showing, and a slow response never stacks polls.
+async function pollLoop() {
+  await poll();
+  setTimeout(pollLoop, meterShowing ? POLL_METER_MS : POLL_MS);
+}
+pollLoop();
 
 // Deploy stamp in the footer -- lets a viewer tell whether they're
 // looking at a stale/cached page, since it only changes on an actual

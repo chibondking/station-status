@@ -12,9 +12,9 @@ import (
 )
 
 type radioReport struct {
-	ID        string  `json:"id"`
-	Label     string  `json:"label"`
-	FreqHz    *int64  `json:"freq_hz"`
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	FreqHz *int64 `json:"freq_hz"`
 	// Band is only populated when contest_mode is enabled; it carries the
 	// band name ("20M") in place of FreqHz, which is set nil in that case.
 	// When contest_mode is off, Band stays nil and FreqHz is sent as normal.
@@ -44,6 +44,22 @@ type reportPayload struct {
 	LastWorked *lastWorked `json:"last_worked,omitempty"`
 }
 
+// smeterPayload is POST /api/smeter: each TCI radio's signal level, sent
+// every smeter_interval_seconds when the feature is on (config.go
+// resolveSmeter). Separate from the status report so the meter can move
+// every second without the whole report doing so.
+type smeterPayload struct {
+	StationID string          `json:"station_id"`
+	Radios    []smeterReading `json:"radios"`
+}
+
+type smeterReading struct {
+	ID string `json:"id"`
+	// Signal level in dBm; null when there's no fresh reading. Not masked
+	// by contest_mode: a signal level says nothing about the frequency.
+	SmeterDbm *int `json:"smeter_dbm"`
+}
+
 func tciSourceKey(host string, port int) string {
 	return fmt.Sprintf("%s:%d", host, port)
 }
@@ -67,7 +83,7 @@ func maskFreq(cfg *Config, freq *int64) (outFreq *int64, band *string) {
 // type every tick.
 type snapshotFunc func() []radioReport
 
-func buildTCISnapshot(cfg *Config) snapshotFunc {
+func startTCISources(cfg *Config) map[string]*TCISource {
 	sources := make(map[string]*TCISource)
 	for _, r := range cfg.Radios {
 		key := tciSourceKey(r.TCIHost, r.TCIPort)
@@ -77,9 +93,49 @@ func buildTCISnapshot(cfg *Config) snapshotFunc {
 			go src.Run()
 		}
 	}
+	return sources
+}
 
+func buildTCISnapshot(cfg *Config, sources map[string]*TCISource) snapshotFunc {
 	return func() []radioReport {
 		return tciRadiosSnapshot(cfg, sources)
+	}
+}
+
+// tciSmeterSnapshot is the S-meter feed's payload, from the same live TCI
+// sources as the status report. Pure, like tciRadiosSnapshot.
+func tciSmeterSnapshot(cfg *Config, sources map[string]*TCISource, now time.Time) smeterPayload {
+	p := smeterPayload{StationID: cfg.StationID, Radios: []smeterReading{}}
+	for _, r := range cfg.Radios {
+		src := sources[tciSourceKey(r.TCIHost, r.TCIPort)]
+		p.Radios = append(p.Radios, smeterReading{ID: r.ID, SmeterDbm: src.GetSmeter(r.TCIReceiver, now)})
+	}
+	return p
+}
+
+// postJSON sends one authenticated report and logs a failure; the caller
+// just moves on to the next tick either way.
+func postJSON(client *http.Client, url, token string, payload interface{}) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("marshal error: %v", err)
+		return
+	}
+	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
+	if err != nil {
+		log.Printf("request build error: %v", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("report to %s failed: %v", url, err)
+		return
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		log.Printf("report to %s rejected: HTTP %d", url, resp.StatusCode)
 	}
 }
 
@@ -187,9 +243,11 @@ func main() {
 		version, cfg.StationID, cfg.Source, cfg.ServerURL, cfg.ReportIntervalSeconds)
 
 	var snapshot snapshotFunc
+	var tciSources map[string]*TCISource
 	switch cfg.Source {
 	case "tci":
-		snapshot = buildTCISnapshot(cfg)
+		tciSources = startTCISources(cfg)
+		snapshot = buildTCISnapshot(cfg, tciSources)
 	case "n1mm":
 		snapshot = buildN1MMSnapshot(cfg)
 	case "dxlog":
@@ -208,11 +266,28 @@ func main() {
 	}
 
 	client := &http.Client{Timeout: 5 * time.Second}
+	baseURL := strings.TrimRight(cfg.ServerURL, "/")
+
+	// The S-meter feed: its own ticker and goroutine, so a slow server
+	// can't hold up the status report (or the other way round). Its own
+	// short-timeout client, since a meter reading older than its interval
+	// is already worthless.
+	if cfg.Smeter && tciSources != nil {
+		smeterEvery := time.Duration(cfg.SmeterIntervalSeconds * float64(time.Second))
+		log.Printf("smeter: posting signal levels every %v", smeterEvery)
+		go func() {
+			smeterClient := &http.Client{Timeout: 2 * time.Second}
+			t := time.NewTicker(smeterEvery)
+			defer t.Stop()
+			for now := range t.C {
+				postJSON(smeterClient, baseURL+"/api/smeter", cfg.APIToken, tciSmeterSnapshot(cfg, tciSources, now))
+			}
+		}()
+	}
+
 	interval := time.Duration(cfg.ReportIntervalSeconds * float64(time.Second))
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
-	reportURL := strings.TrimRight(cfg.ServerURL, "/") + "/api/report"
 
 	for range ticker.C {
 		payload := reportPayload{
@@ -223,28 +298,6 @@ func main() {
 		if adifSrc != nil {
 			payload.LastWorked = adifSrc.GetLastWorked()
 		}
-		body, err := json.Marshal(payload)
-		if err != nil {
-			log.Printf("marshal error: %v", err)
-			continue
-		}
-
-		req, err := http.NewRequest("POST", reportURL, bytes.NewReader(body))
-		if err != nil {
-			log.Printf("request build error: %v", err)
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
-
-		resp, err := client.Do(req)
-		if err != nil {
-			log.Printf("report failed: %v", err)
-			continue
-		}
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			log.Printf("report rejected: HTTP %d", resp.StatusCode)
-		}
+		postJSON(client, baseURL+"/api/report", cfg.APIToken, payload)
 	}
 }
