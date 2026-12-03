@@ -151,9 +151,16 @@ table {
 }
 th, td {
     border: 1px solid var(--border-color);
-    padding: 0.5rem 0.75rem;
+    padding: 0.5rem 0.6rem;
     text-align: left;
 }
+/* Six columns since the Signal meter landed (2026-11-29), in an 800px
+   card: values that break mid-reading ("7.2480 / MHz", a pill whose
+   border splits across two lines) are worse than a radio name that
+   wraps, so these cells never wrap and the name column gives way. */
+td[data-label="Freq"],
+td[data-label="Mode"],
+td[data-label="Status"] { white-space: nowrap; }
 th {
     background-color: var(--sidebar-bg);
     color: var(--accent-color);
@@ -169,6 +176,9 @@ td { color: var(--body-color); }
 tr.offline td { color: var(--body-color-muted); }
 
 .status-pill {
+    display: inline-block;
+    white-space: nowrap;
+    line-height: 1.4;
     font-size: 0.75rem;
     border: 1px solid var(--accent-dim);
     padding: 0.15rem 0.5rem;
@@ -238,13 +248,13 @@ tr.offline td { color: var(--body-color-muted); }
     white-space: nowrap;
 }
 .smeter-s {
-    min-width: 3.4em;
+    min-width: 2.8em;
     font-family: 'IBM Plex Mono', ui-monospace, monospace;
     font-weight: 600;
 }
 .smeter-bar {
     display: inline-block;
-    width: 4.5rem;
+    width: 3.5rem;
     height: 0.4rem;
     border: 1px solid var(--accent-dim);
     border-radius: 1px;
@@ -344,19 +354,9 @@ tr.offline td { color: var(--body-color-muted); }
     text-decoration: underline;
 }
 
-/* --- Mobile: below ~560px the 5-column table won't fit, so each
+/* --- Narrow: below ~720px the 6-column table won't fit, so each
    radio row becomes a stacked label/value card. --- */
-@media (max-width: 560px) {
-    body { padding: 1rem 0.5rem; }
-    header { padding: 1rem; }
-    .callsign { font-size: 1.6rem; }
-    .content { padding: 1.25rem 1rem; }
-    .repo-footer { padding: 0.9rem 1rem; }
-
-    /* Let the subtitle drop under the callsign instead of being
-       clipped on the same line. */
-    .subtitle { flex-basis: 100%; }
-
+@media (max-width: 720px) {
     table, tbody, tr, td { display: block; }
     thead { display: none; }
     table { width: 100%; }
@@ -384,6 +384,19 @@ tr.offline td { color: var(--body-color-muted); }
         font-size: 0.7rem;
         font-weight: 600;
     }
+}
+
+/* --- Mobile: tighter page chrome below ~560px. --- */
+@media (max-width: 560px) {
+    body { padding: 1rem 0.5rem; }
+    header { padding: 1rem; }
+    .callsign { font-size: 1.6rem; }
+    .content { padding: 1.25rem 1rem; }
+    .repo-footer { padding: 0.9rem 1rem; }
+
+    /* Let the subtitle drop under the callsign instead of being
+       clipped on the same line. */
+    .subtitle { flex-basis: 100%; }
 }
 
 /* ---------------------------------------------------------------------
