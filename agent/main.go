@@ -152,13 +152,16 @@ func tciRadiosSnapshot(cfg *Config, sources map[string]*TCISource) []radioReport
 		freq, mode, tx := src.GetReceiver(r.TCIReceiver)
 		outFreq, band := maskFreq(cfg, freq)
 		radios = append(radios, radioReport{
-			ID:        r.ID,
-			Label:     r.Label,
-			FreqHz:    outFreq,
-			Band:      band,
-			Mode:      mode,
-			Operator:  nil, // not available from TCI
-			Connected: src.IsConnected(),
+			ID:       r.ID,
+			Label:    r.Label,
+			FreqHz:   outFreq,
+			Band:     band,
+			Mode:     mode,
+			Operator: nil, // not available from TCI
+			// The socket being up isn't enough: one TCI connection
+			// carries every slice, so a closed slice B shares slice A's
+			// live socket. ReceiverOpen is what says this slice exists.
+			Connected: src.IsConnected() && src.ReceiverOpen(r.TCIReceiver),
 			Source:    "tci",
 			// Deliberately not masked by contest_mode. What that mode
 			// protects is the exact frequency you're running -- "this

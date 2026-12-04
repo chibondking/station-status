@@ -260,3 +260,108 @@ func TestSmeterSnapshotPerRadio(t *testing.T) {
 		t.Fatalf("radio b has no reading, got %d", *p.Radios[1].SmeterDbm)
 	}
 }
+
+// --- rx_enable: (slice open/close) -----------------------------------------
+
+// What AetherSDR sends when slice B is closed while A stays up: the socket
+// stays connected, so only rx_enable:1,false says B is gone.
+func TestRxEnableFalseClosesThatReceiverOnly(t *testing.T) {
+	src := NewTCISource("127.0.0.1", 40001)
+	src.setConnected(true)
+	applyLines(src,
+		"vfo:0,0,14025000;modulation:0,cw;rx_enable:0,true;",
+		"vfo:1,0,7030000;modulation:1,cw;rx_enable:1,true;",
+		"trx:1,true;rx_smeter:1,-80;",
+	)
+	if !src.ReceiverOpen(0) || !src.ReceiverOpen(1) {
+		t.Fatal("precondition: both receivers open")
+	}
+
+	applyLines(src, "rx_enable:1,false;")
+
+	if src.ReceiverOpen(1) {
+		t.Fatal("receiver 1 must read closed after rx_enable:1,false")
+	}
+	freq, mode, tx := src.GetReceiver(1)
+	if freq != nil || mode != nil || tx {
+		t.Fatalf("a closed slice keeps nothing: freq=%v mode=%v tx=%v", freq, mode, tx)
+	}
+	if src.GetSmeter(1, time.Now()) != nil {
+		t.Fatal("a closed slice has no S-meter reading")
+	}
+	if f, _, _ := src.GetReceiver(0); !src.ReceiverOpen(0) || f == nil || *f != 14025000 {
+		t.Fatal("closing slice 1 must leave slice 0 alone")
+	}
+}
+
+// A new slice that reuses the number announces itself with rx_enable:true
+// and its own vfo:/modulation:.
+func TestRxEnableTrueReopens(t *testing.T) {
+	src := NewTCISource("127.0.0.1", 40001)
+	applyLines(src, "vfo:1,0,7030000;rx_enable:1,true;", "rx_enable:1,false;")
+	applyLines(src, "rx_enable:1,true;vfo:1,0,21025000;modulation:1,cw;")
+	f, m, _ := src.GetReceiver(1)
+	if !src.ReceiverOpen(1) || f == nil || *f != 21025000 || m == nil || *m != "CW" {
+		t.Fatalf("reopened receiver: open=%v freq=%v mode=%v", src.ReceiverOpen(1), f, m)
+	}
+}
+
+// A server that never sends rx_enable (older AetherSDR, other TCI servers)
+// behaves as before: anything it has told us about is open.
+func TestNoRxEnableMeansOpen(t *testing.T) {
+	src := NewTCISource("127.0.0.1", 40001)
+	applyLines(src, "vfo:0,0,14074000;modulation:0,usb;")
+	if !src.ReceiverOpen(0) {
+		t.Fatal("a receiver with data and no rx_enable must read open")
+	}
+	if src.ReceiverOpen(1) {
+		t.Fatal("a receiver the server never mentioned is not open")
+	}
+	applyLines(src, "rx_enable:x,false;rx_enable:0,maybe;")
+	if !src.ReceiverOpen(0) {
+		t.Fatal("an unparseable rx_enable must change nothing")
+	}
+}
+
+// A slice closed while the agent was disconnected never gets an
+// rx_enable:false; it just isn't in the next connection's burst.
+func TestReconnectForgetsSlicesNotInTheNewBurst(t *testing.T) {
+	src := NewTCISource("127.0.0.1", 40001)
+	applyLines(src, "vfo:0,0,14025000;rx_enable:0,true;vfo:1,0,7030000;rx_enable:1,true;")
+	src.setConnected(false)
+
+	src.resetReceivers()
+	src.setConnected(true)
+	applyLines(src, "vfo:0,0,14025000;modulation:0,cw;rx_enable:0,true;ready;")
+
+	if !src.ReceiverOpen(0) {
+		t.Fatal("receiver 0 is in the new burst and must be open")
+	}
+	if src.ReceiverOpen(1) {
+		t.Fatal("receiver 1 wasn't in the new burst and must not be open")
+	}
+	if f, _, _ := src.GetReceiver(1); f != nil {
+		t.Fatalf("receiver 1's old frequency must be gone, got %d", *f)
+	}
+}
+
+// The report: a closed slice reads as not connected even though the shared
+// socket is up, so the server shows it offline instead of IN USE.
+func TestSnapshotClosedSliceNotConnected(t *testing.T) {
+	cfg := &Config{Radios: []RadioConfig{
+		{ID: "a", Label: "Slice A", TCIHost: "127.0.0.1", TCIPort: 40001, TCIReceiver: 0},
+		{ID: "b", Label: "Slice B", TCIHost: "127.0.0.1", TCIPort: 40001, TCIReceiver: 1},
+	}}
+	src := NewTCISource("127.0.0.1", 40001)
+	src.setConnected(true)
+	applyLines(src, "vfo:0,0,14025000;rx_enable:0,true;vfo:1,0,7030000;rx_enable:1,true;rx_enable:1,false;")
+	sources := map[string]*TCISource{tciSourceKey("127.0.0.1", 40001): src}
+
+	got := tciRadiosSnapshot(cfg, sources)
+	if !got[0].Connected {
+		t.Fatal("slice A is open and must report connected")
+	}
+	if got[1].Connected || got[1].FreqHz != nil {
+		t.Fatalf("slice B is closed: connected=%v freq=%v", got[1].Connected, got[1].FreqHz)
+	}
+}

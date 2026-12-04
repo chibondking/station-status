@@ -43,6 +43,26 @@ package main
 //                                            actual operating frequency.
 //     rx_filter_band:, active_slice:, sql_enable:, etc.
 //
+//   rx_enable:<receiver>,<true|false>;           -- a receiver (slice)
+//                                                    opening or closing.
+//                                                    AetherSDR (#6365,
+//                                                    2026-10-11) sends true
+//                                                    in the connect burst
+//                                                    for every open slice
+//                                                    and when one opens, and
+//                                                    false ~500 ms after a
+//                                                    genuine close (a band-
+//                                                    change recreate inside
+//                                                    that window says
+//                                                    nothing). Closing a
+//                                                    slice does NOT drop the
+//                                                    socket -- the other
+//                                                    slice keeps it up -- so
+//                                                    without this a closed
+//                                                    slice B sat on the page
+//                                                    as IN USE on its last
+//                                                    frequency.
+//
 //   Real capture also showed a stray leading comma joining two messages
 //   (e.g. "rx_smeter:0,-91;,modulation:0,cw;") -- parseTCIMessage strips
 //   leading commas from the command name to handle this.
@@ -89,6 +109,11 @@ type ReceiverState struct {
 	SmeterDbm  *int
 	SmeterAt   time.Time
 	LastUpdate time.Time
+	// Closed is set by rx_enable:<rx>,false and cleared by
+	// rx_enable:<rx>,true. A server that never sends rx_enable (older
+	// AetherSDR, other TCI servers) leaves every receiver it has told us
+	// about open, which is how this behaved before.
+	Closed bool
 }
 
 // smeterFreshFor is how old an rx_smeter: reading may be and still be
@@ -153,6 +178,17 @@ func (s *TCISource) GetReceiver(index int) (freqHz *int64, mode *string, tx bool
 		return nil, nil, false
 	}
 	return rx.FreqHz, rx.Mode, rx.Tx
+}
+
+// ReceiverOpen reports whether the receiver is a live slice: one the server
+// has told us about on this connection and hasn't since closed. A receiver
+// we've heard nothing about (a slice closed while we were disconnected
+// never appears in the new connection's burst) is not open.
+func (s *TCISource) ReceiverOpen(index int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rx, ok := s.receivers[index]
+	return ok && !rx.Closed
 }
 
 // GetSmeter returns the receiver's latest signal level in dBm, or nil when
@@ -228,6 +264,27 @@ func (s *TCISource) apply(cmd string, args []string) {
 		rx := s.getOrCreateReceiver(receiver)
 		rx.Tx = txOn
 		rx.LastUpdate = time.Now()
+	case "rx_enable":
+		if len(args) < 2 {
+			return
+		}
+		receiver, err1 := strconv.Atoi(strings.TrimSpace(args[0]))
+		on, err2 := strconv.ParseBool(strings.TrimSpace(args[1]))
+		if err1 != nil || err2 != nil {
+			return
+		}
+		rx := s.getOrCreateReceiver(receiver)
+		rx.Closed = !on
+		if !on {
+			// Everything about a closed slice is a claim about a radio
+			// that isn't there any more. If the number is reused, the new
+			// slice's own vfo:/modulation: fill these in again.
+			rx.FreqHz = nil
+			rx.Mode = nil
+			rx.Tx = false
+			rx.SmeterDbm = nil
+		}
+		rx.LastUpdate = time.Now()
 	case "rx_smeter":
 		if len(args) < 2 {
 			return
@@ -275,6 +332,7 @@ func (s *TCISource) Run() {
 		}
 
 		log.Printf("[tci %s] connected", u.String())
+		s.resetReceivers()
 		s.setConnected(true)
 		backoff = 1 * time.Second
 
@@ -318,6 +376,16 @@ func (s *TCISource) setConnected(v bool) {
 			rx.SmeterDbm = nil
 		}
 	}
+	s.mu.Unlock()
+}
+
+// resetReceivers forgets every receiver at the start of a new connection.
+// The server's connect burst describes every open slice, so whatever it
+// doesn't mention isn't open -- including a slice closed while we were
+// disconnected, which would otherwise keep its old frequency forever.
+func (s *TCISource) resetReceivers() {
+	s.mu.Lock()
+	s.receivers = make(map[int]*ReceiverState)
 	s.mu.Unlock()
 }
 
