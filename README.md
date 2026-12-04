@@ -170,7 +170,19 @@ trx:<receiver>,<true|false>[,<src>];         -- transmit on/off, per slice
                                                  (NOT yet confirmed against
                                                  a capture off your machine
                                                  -- see "Is it transmitting?")
+rx_enable:<receiver>,<true|false>;           -- a slice opening or closing
+                                                 (AetherSDR #6365, 2026-10-11:
+                                                 true in the connect burst
+                                                 for each open slice, false
+                                                 ~500 ms after a real close)
 ```
+
+Closing a slice doesn't drop the TCI socket (the other slice keeps it up),
+so the agent goes by `rx_enable:` to know a slice is gone: a closed slice
+reports as not connected, with no frequency, mode, TX or S-meter, and the
+page shows it offline instead of IN USE on its last frequency. The agent
+also forgets every receiver on reconnect, so a slice closed while it was
+disconnected (and missing from the new burst) doesn't stick either.
 
 `tci.go` normalizes mode to uppercase for consistent display, and handles
 a real stray-comma artifact seen in the capture
