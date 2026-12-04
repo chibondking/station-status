@@ -279,23 +279,44 @@ async def health():
     "does the process respond" would never notice every station going
     quiet, since that failure is entirely in the agents, not this server.
     """
+    now = time.time()
     with _lock:
         stations = _build_stations_snapshot()
+        last_report = {sid: st["last_report_at"] for sid, st in _state.items()}
 
     radios_total = 0
     radios_online = 0
+    per_station = []
     for station in stations:
-        for radio in station["radios"]:
-            radios_total += 1
-            if radio["status"] == "online":
-                radios_online += 1
+        age = now - last_report.get(station["station_id"], 0.0)
+        in_use = sum(1 for r in station["radios"] if r["status"] == "online")
+        radios_total += len(station["radios"])
+        radios_online += in_use
+        # One entry per station the server has heard from since it started
+        # -- the ops dashboard's "reporting stations" list (ops
+        # docs/design/67). "online" on a radio means someone's on it (in
+        # use), the same word the status page's pill is keyed off.
+        per_station.append({
+            "station_id": station["station_id"],
+            "station_name": station["station_name"],
+            "reporting": age <= OFFLINE_THRESHOLD_SECONDS,
+            "last_report_age_sec": round(age, 1),
+            "radios_total": len(station["radios"]),
+            "radios_in_use": in_use,
+            "radios_tx": sum(1 for r in station["radios"] if r["tx"]),
+        })
 
     return JSONResponse({
         "status": "ok",
-        "stations_reporting": len(stations),
+        # Stations heard from within the offline threshold. Until
+        # 2026-12-04 this was every station seen since the server started,
+        # quiet ones included; that count is stations_known now.
+        "stations_reporting": sum(1 for s in per_station if s["reporting"]),
+        "stations_known": len(per_station),
         "radios_total": radios_total,
         "radios_online": radios_online,
         "offline_threshold_seconds": OFFLINE_THRESHOLD_SECONDS,
+        "stations": per_station,
     })
 
 
