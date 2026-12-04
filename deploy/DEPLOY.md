@@ -92,8 +92,13 @@ Then open it in a browser. Once an agent (see the agent README section)
 starts reporting, the page should update within a few seconds.
 
 `GET /api/health` is the route an external monitor (the ops dashboard)
-should poll instead -- `{ status: "ok", stations_reporting, radios_total,
-radios_online, offline_threshold_seconds }`. `status` here is close to
+should poll instead -- `{ status: "ok", stations_reporting, stations_known,
+radios_total, radios_online, offline_threshold_seconds, stations: [...] }`.
+`stations_reporting` counts stations heard from within the offline
+threshold; `stations_known` is every station seen since the server started.
+`stations` has one entry per known station (`station_id`, `station_name`,
+`reporting`, `last_report_age_sec`, `radios_total`, `radios_in_use`,
+`radios_tx`) -- the ops dashboard's reporting-stations list. `status` here is close to
 "did this request complete at all" (this process has no DB, no socket to
 bind, just an in-memory dict), so the genuinely useful signal for a
 monitor is the online/offline counts -- every station going quiet is an
